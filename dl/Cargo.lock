@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "dl"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ctrlc",
  "humantime",

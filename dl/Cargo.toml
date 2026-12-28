@@ -1,6 +1,6 @@
 [package]
 name = "dl"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "Wrap downloads and long-running commands and publish their progress as JSON status files"
 license = "MIT"

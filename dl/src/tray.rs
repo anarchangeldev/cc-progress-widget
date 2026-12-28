@@ -141,17 +141,28 @@ fn spawn_background(no_notify: bool) -> i32 {
 
 // ---------- autostart ----------
 
+/// A console tool started from the tray: on Windows with no console window,
+/// since the tray itself has none and each call would flash one.
+#[cfg(windows)]
+fn console_cmd(prog: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut c = std::process::Command::new(prog);
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
 #[cfg(windows)]
 fn set_autostart(on: bool) -> Result<String, String> {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let out = if on {
         let value = format!("\"{}\" tray", exe.display());
-        std::process::Command::new("reg")
+        console_cmd("reg")
             .args(["add", key, "/v", "dl-tray", "/t", "REG_SZ", "/d", &value, "/f"])
             .output()
     } else {
-        std::process::Command::new("reg").args(["delete", key, "/v", "dl-tray", "/f"]).output()
+        console_cmd("reg").args(["delete", key, "/v", "dl-tray", "/f"]).output()
     }
     .map_err(|e| e.to_string())?;
     if out.status.success() || !on {
@@ -200,8 +211,9 @@ fn set_autostart(on: bool) -> Result<String, String> {
 fn autostart_on() -> bool {
     #[cfg(windows)]
     {
-        std::process::Command::new("reg")
+        console_cmd("reg")
             .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "dl-tray"])
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
