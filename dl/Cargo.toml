@@ -1,0 +1,26 @@
+[package]
+name = "dl"
+version = "0.1.0"
+edition = "2021"
+description = "Wrap downloads and long-running commands and publish their progress as JSON status files"
+license = "MIT"
+
+[[bin]]
+name = "dl"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "3"
+portable-pty = "0.9"
+sysinfo = { version = "0.40", default-features = false, features = ["system", "network"] }
+regex = "1"
+humantime = "2"
+ctrlc = "3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
