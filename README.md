@@ -34,11 +34,12 @@ progress, and writes it to a tiny JSON file. The Claude panel shows it live.**
       A card per running task (percent, size, speed, ETA, where the figures come from),
       a compact <i>Recent</i> list with ✓ / ✕ and the reason a task failed.<br><br>
       It opens by itself when a task starts. <code>/progress</code> opens it any time.<br><br>
-      <b>The status line</b><br>
-      <img src="docs/statusline.png" alt="Status line entry">
+      <b>The status line</b> under the prompt shows the newest task, and a toast pops up when it ends.
     </td>
   </tr>
 </table>
+
+<p align="center"><img src="docs/statusline.png" alt="Status line entry under the prompt" width="80%"></p>
 
 ## Features
 
