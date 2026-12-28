@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-label="cc-progress-widget: live progress for downloads and installs, in Claude">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14161c"/>
+      <stop offset="1" stop-color="#1d1a24"/>
+    </linearGradient>
+    <linearGradient id="fill" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5b9cf5"/>
+      <stop offset="1" stop-color="#8ab8ff"/>
+    </linearGradient>
+    <linearGradient id="fill2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#d97757"/>
+      <stop offset="1" stop-color="#e8a07f"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="400" rx="24" fill="url(#bg)"/>
+
+  <g font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <text x="64" y="120" fill="#f2f2f4" font-size="52" font-weight="700">cc-progress-widget</text>
+    <text x="64" y="168" fill="#a3a6b0" font-size="21">See every download and install, live, beside the chat.</text>
+    <text x="64" y="204" fill="#a3a6b0" font-size="21">Size · speed · ETA · a toast when it finishes.</text>
+
+    <g font-family="ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace" font-size="20">
+      <rect x="64" y="248" width="470" height="96" rx="12" fill="#0d0e12" stroke="#2b2e38"/>
+      <text x="88" y="286" fill="#6b6f7b">$</text>
+      <text x="110" y="286" fill="#e6e6ea">dl https://…/ubuntu.iso</text>
+      <text x="88" y="322" fill="#6b6f7b">$</text>
+      <text x="110" y="322" fill="#e6e6ea">dl run -- winget install Git.Git</text>
+    </g>
+
+    <!-- the panel -->
+    <rect x="640" y="56" width="496" height="288" rx="18" fill="#1b1c21" stroke="#30333d"/>
+    <text x="668" y="100" fill="#f2f2f4" font-size="26" font-weight="700">2 running</text>
+    <text x="1108" y="100" fill="#8a8e99" font-size="18" text-anchor="end">27.9 MB/s</text>
+
+    <rect x="664" y="120" width="448" height="100" rx="12" fill="none" stroke="#3a3d48"/>
+    <text x="684" y="150" fill="#f2f2f4" font-size="18" font-weight="600">⬇ ubuntu-24.04.iso</text>
+    <text x="1092" y="152" fill="#f2f2f4" font-size="24" font-weight="700" text-anchor="end">62%</text>
+    <rect x="684" y="166" width="408" height="6" rx="3" fill="#30333d"/>
+    <rect x="684" y="166" width="253" height="6" rx="3" fill="url(#fill)"/>
+    <text x="684" y="200" fill="#d6d7dc" font-size="16">3.1 GB of 5.0 GB</text>
+    <text x="1092" y="200" fill="#8a8e99" font-size="16" text-anchor="end">24.6 MB/s · 1:17 left</text>
+
+    <rect x="664" y="232" width="448" height="92" rx="12" fill="none" stroke="#3a3d48"/>
+    <text x="684" y="262" fill="#f2f2f4" font-size="18" font-weight="600">▶ winget install Git.Git</text>
+    <text x="1092" y="264" fill="#f2f2f4" font-size="24" font-weight="700" text-anchor="end">38%</text>
+    <rect x="684" y="278" width="408" height="6" rx="3" fill="#30333d"/>
+    <rect x="684" y="278" width="155" height="6" rx="3" fill="url(#fill2)"/>
+    <text x="684" y="310" fill="#d6d7dc" font-size="16">24.0 MB of 63.1 MB</text>
+    <text x="1092" y="310" fill="#8a8e99" font-size="16" text-anchor="end">3.3 MB/s · 0:12 left</text>
+  </g>
+</svg>

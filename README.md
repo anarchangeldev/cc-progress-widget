@@ -1,118 +1,188 @@
-# cc-progress-widget
+<p align="center">
+  <img src="docs/banner.svg" alt="cc-progress-widget: live progress for downloads and installs, in Claude" width="100%">
+</p>
 
-See how far long downloads and installs have got: what is running, how big it
-is, how much is done, the speed and the ETA. Works on Windows, macOS and Linux.
+<p align="center">
+  <a href="https://github.com/anarchangeldev/cc-progress-widget/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/anarchangeldev/cc-progress-widget?style=flat-square&color=5b9cf5"></a>
+  <a href="https://github.com/anarchangeldev/cc-progress-widget/actions/workflows/ci.yml"><img alt="ci" src="https://img.shields.io/github/actions/workflow/status/anarchangeldev/cc-progress-widget/ci.yml?branch=master&style=flat-square&label=tests"></a>
+  <img alt="platforms" src="https://img.shields.io/badge/windows%20%C2%B7%20macOS%20%C2%B7%20linux-supported-d97757?style=flat-square">
+  <img alt="rust" src="https://img.shields.io/badge/rust-single%20binary-dea584?style=flat-square&logo=rust&logoColor=white">
+  <a href="LICENSE"><img alt="license" src="https://img.shields.io/github/license/anarchangeldev/cc-progress-widget?style=flat-square&color=8a8e99"></a>
+</p>
 
-Two parts:
+<p align="center">
+  <b>Long downloads and installers, finally visible.</b><br>
+  What is running · how big it is · how much is done · speed · ETA, in a pane beside the Claude chat,<br>
+  in the status line, and as a toast when it finishes or fails.
+</p>
 
-- **`dl`**: one small Rust binary that wraps a download or a command and writes
-  its progress to a JSON status file ([format](docs/FORMAT.md)).
-- **`progress-panel`**: a Claude Code mod that shows those files live in a pane
-  beside the chat, in the status line, and as a toast when a task finishes or
-  fails. It works in the Claude desktop app on Windows and macOS (and in the
-  terminal).
+---
 
-![panel](docs/panel.png)
+## Why
 
-## Use
+When Claude (or you) starts a multi-GB `winget`, `brew`, `rustup`, `npm` or `cargo`
+job in the background, nobody sees anything: background logs swallow the
+progress bars (they redraw one line with `\r` and console control codes), so even
+Claude ends up guessing from folder sizes. **`dl` wraps the job, reads its
+progress, and writes it to a tiny JSON file. The Claude panel shows it live.**
 
-```sh
-dl https://fsn1-speed.hetzner.com/100MB.bin                               # exact progress
-dl run -- winget install --id Git.Git -e                                  # wrapped installer
-dl run --label "VS Build Tools" --watch "C:\Program Files (x86)\Microsoft Visual Studio" --total 6GB -- vs_buildtools.exe --passive
-dl run -- brew install ffmpeg
-dl run -- cargo install ripgrep
-dl list            # tasks on this device
-dl dir             # where the status files are
+<table>
+  <tr>
+    <td width="58%"><img src="docs/panel.png" alt="The Progress pane in the Claude desktop app"></td>
+    <td>
+      <b>The pane</b><br>
+      A card per running task (percent, size, speed, ETA, where the figures come from),
+      a compact <i>Recent</i> list with ✓ / ✕ and the reason a task failed.<br><br>
+      It opens by itself when a task starts. <code>/progress</code> opens it any time.<br><br>
+      <b>The status line</b><br>
+      <img src="docs/statusline.png" alt="Status line entry">
+    </td>
+  </tr>
+</table>
+
+## Features
+
+| | |
+| --- | --- |
+| ⬇ **Exact downloads** | `dl <url>` counts bytes against `Content-Length`: percent, speed, ETA. Writes to `file.part`, renames when complete. |
+| ▶ **Any command** | `dl run -- <cmd>` runs it in a pseudo terminal, so installers still draw their bars, and parses them: `12 MB / 50 MB`, `45%`, `[====> ] 120/480`, curl's meter, rustup, winget, brew. |
+| 📡 **Estimates when there is nothing to parse** | Network bytes received (by the process tree on macOS, by the machine on Windows/Linux) and, with `--watch <dir>`, how much a folder grew. `--total 6GB` turns that into percent and ETA. Always marked as an estimate. |
+| 🪟 **Transparent** | Exit code, stdin (typed or piped) and output pass through. `--no-pty` passes stdout and stderr byte for byte. |
+| 🔔 **Toasts** | `✓ ubuntu.iso finished · 5.0 GB · 3 min` / `✕ npm install failed · exit code 1`. |
+| 🧹 **Self-cleaning** | Atomic writes, finished tasks expire after 24 h, a killed wrapper is marked failed. |
+| 🔒 **Local only** | Nothing leaves your machine. No daemon, no network calls besides the download itself. |
+| 📄 **Open format** | One JSON file per task, [documented](docs/FORMAT.md), ready for a tray or phone widget. |
+
+## How it works
+
+```mermaid
+flowchart LR
+  A["dl &lt;url&gt;<br>dl run -- winget …"] -->|every 0.5 s, atomic| B[("tasks/&lt;id&gt;.json<br>%LOCALAPPDATA%\progress<br>~/Library/Application Support/progress")]
+  B -->|polls every 1 s| C["Claude mod<br>progress-panel"]
+  C --> D[Pane]
+  C --> E[Status line]
+  C --> F[Toast on finish / fail]
+  B -.->|same files| G["tray / menu bar widget<br>(planned)"]
 ```
 
-`dl run` starts the command in a pseudo terminal, so installers still draw their
-progress bars, and reads them: `12 MB / 50 MB`, `45%`, `[=====>  ] 120/480`,
-curl's meter. When a command prints nothing usable, `dl` falls back to an
-**estimate**: the network bytes received (by the command's process tree on
-macOS, by the whole machine on Windows/Linux, where per-process counters need
-admin rights) and, with `--watch`, how much a folder grew. `--total` gives an
-estimate a percent and an ETA. The panel marks estimates as such.
-
-The command's output still shows in your terminal. When `dl` runs without a
-terminal (a background command, a log file), it writes clean lines instead and
-repeats a progress line at most every 5 s, so logs stay readable.
-
-The exit code is the command's. Ctrl-C ends the command and marks the task failed.
-Input reaches the command too, typed or piped (`echo y | dl run -- …`).
-
-**Is it transparent?** With a terminal, yes: you see exactly what the command
-draws. Two things differ when output goes to a pipe or a file: a pseudo terminal
-merges stderr into stdout, and progress redraws are thinned to one line per 5 s.
-When a script needs the command's exact output, use `dl run --no-pty -- …`:
-stdout and stderr are passed byte for byte to their own streams (progress is
-then read only from what the command prints when it is not on a terminal).
-
-## Install on a new device
+## Install
 
 ### 1. `dl`
 
-**Windows** (PowerShell):
+**Windows** (PowerShell)
 
 ```powershell
 git clone https://github.com/anarchangeldev/cc-progress-widget $env:USERPROFILE\cc-progress-widget
 powershell -ExecutionPolicy Bypass -File $env:USERPROFILE\cc-progress-widget\scripts\install.ps1
 ```
 
-Puts `dl.exe` in `%LOCALAPPDATA%\Programs\dl` and adds that folder to your user PATH.
+Puts `dl.exe` in `%LOCALAPPDATA%\Programs\dl` and adds it to your user PATH.
 
-**macOS / Linux**:
+**macOS / Linux**
 
 ```sh
 git clone https://github.com/anarchangeldev/cc-progress-widget ~/cc-progress-widget
 sh ~/cc-progress-widget/scripts/install.sh
 ```
 
-Puts `dl` in `~/.local/bin` (it prints the PATH line to add if that folder is not
-on PATH yet; it does not edit your shell profile).
+Puts `dl` in `~/.local/bin`. It prints the PATH line to add if needed; it does not edit your shell profile.
 
-Both scripts download the prebuilt binary of the latest GitHub release and
-fall back to `cargo build --release` when there is none (`-FromSource` /
-`DL_FROM_SOURCE=1` forces a build).
+Both scripts download the binary of the latest release and fall back to
+`cargo build --release` (`-FromSource` / `DL_FROM_SOURCE=1` forces a build).
 
 ### 2. The Claude panel
 
-At the prompt of a Claude Code terminal session:
+In the **Claude desktop app**: click **+** next to the prompt box → **Plugins** →
+**Add marketplace** `anarchangeldev/cc-progress-widget` → **Add plugin** `progress-panel`.
+
+In a **Claude Code terminal session**:
 
 ```
 /plugin install progress-panel --marketplace anarchangeldev/cc-progress-widget
 ```
 
-Answer `y` to add the marketplace, then pick the user scope. From a shell:
-`claude plugin install progress-panel --marketplace anarchangeldev/cc-progress-widget`.
+or from a shell: `claude plugin install progress-panel --marketplace anarchangeldev/cc-progress-widget`.
 
-In the desktop app, where `/plugin` does not run: click **+** next to the prompt
-box, then **Plugins**, **Add marketplace** with `anarchangeldev/cc-progress-widget`,
-then **Add plugin**.
+A new session (or `/reload-plugins`) loads it. Installing adds the plugin and the
+marketplace to `~/.claude/settings.json`. The plugin only reads the status folder.
 
-The pane opens by itself when a new task starts; `/progress` opens it any time.
-Installing adds the plugin and the marketplace to `~/.claude/settings.json`
-(`enabledPlugins`, `extraKnownMarketplaces`). The plugin only reads the status
-folder; it sends nothing anywhere. A new session (or `/reload-plugins`) loads it.
+## Use
 
-### Uninstall
+```sh
+dl https://fsn1-speed.hetzner.com/100MB.bin                 # exact progress
+dl https://example.com/big.iso -o ~/Downloads/big.iso
 
-- `dl`: delete `%LOCALAPPDATA%\Programs\dl` (and its PATH entry) or `~/.local/bin/dl`.
-- status files: `dl dir` shows the folder; delete it.
-- panel: `/plugin uninstall progress-panel`.
+dl run -- winget install --id Git.Git -e                     # installers
+dl run -- brew install ffmpeg
+dl run -- cargo install ripgrep
 
-## Settings
+dl run --label "VS Build Tools" --watch "C:\Program Files (x86)\Microsoft Visual Studio" --total 6GB -- vs_buildtools.exe --passive
+
+dl list        # tasks on this device
+dl dir         # where the status files are
+dl clean       # remove old finished tasks now
+```
+
+<details>
+<summary><b>Is <code>dl run</code> transparent?</b></summary>
+
+With a terminal, yes: you see exactly what the command draws, and you can type
+into it. The exit code is always the command's, and piped input reaches it
+(`echo y | dl run -- …`).
+
+Two things differ when the output goes to a pipe or a file: a pseudo terminal
+merges stderr into stdout, and progress redraws are thinned to one line per 5 s
+so logs stay readable. When a script needs the exact output, use
+`dl run --no-pty -- …`: stdout and stderr are passed byte for byte to their own
+streams. (Progress is then read only from what the command prints when it is not
+on a terminal.)
+</details>
+
+<details>
+<summary><b>Tip: let Claude use it</b></summary>
+
+Add a line like this to your `CLAUDE.md`:
+
+> Run long downloads and installs through `dl` (`dl <url>`, `dl run -- <command>`) so their progress shows in the Progress pane.
+</details>
+
+<details>
+<summary><b>Settings</b></summary>
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PROGRESS_DIR` | per-OS folder, see [FORMAT.md](docs/FORMAT.md) | Where status files go (set it for both `dl` and Claude). |
 | `PROGRESS_KEEP_HOURS` | `24` | Finished task files older than this are removed. |
+</details>
 
-## Later
+<details>
+<summary><b>Uninstall</b></summary>
 
-The status format is meant for more readers: a tray / menu bar widget and an
-iPhone widget with push on finish. See the end of [FORMAT.md](docs/FORMAT.md).
+- `dl`: delete `%LOCALAPPDATA%\Programs\dl` (and its PATH entry) or `~/.local/bin/dl`.
+- Status files: `dl dir` shows the folder; delete it.
+- Panel: `/plugin uninstall progress-panel`, or remove it under **+** → **Plugins**.
+</details>
+
+## Status format
+
+Any program can read the progress: one small JSON file per task, written atomically.
+See **[docs/FORMAT.md](docs/FORMAT.md)**.
+
+## Roadmap
+
+- [x] `dl` wrapper for Windows, macOS, Linux
+- [x] Claude panel, status line, toasts
+- [ ] System tray (Windows) / menu bar (macOS, SwiftBar) widget
+- [ ] Phone widget, opt-in and private
+
+## Build
+
+```sh
+cd dl
+cargo test
+cargo build --release   # target/release/dl(.exe)
+```
 
 ## License
 
-MIT
+[MIT](LICENSE)
