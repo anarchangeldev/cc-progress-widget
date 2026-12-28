@@ -1,0 +1,11 @@
+{
+  "name": "cc-progress-widget",
+  "owner": { "name": "anarchangeldev" },
+  "plugins": [
+    {
+      "name": "progress-panel",
+      "source": "./mod/progress-panel",
+      "description": "Live panel, status line and toasts for downloads and long commands tracked by dl"
+    }
+  ]
+}

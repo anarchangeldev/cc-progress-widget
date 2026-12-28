@@ -1,0 +1,7 @@
+{
+  "name": "progress-panel",
+  "version": "0.1.0",
+  "description": "Live panel, status line and toasts for downloads and long commands tracked by the dl wrapper",
+  "types": "./types/index.d.ts",
+  "license": "MIT"
+}
