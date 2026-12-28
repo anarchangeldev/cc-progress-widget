@@ -14,12 +14,16 @@ const POLL_MS = 1000
 const KEEP_FINISHED_MS = 30 * 60 * 1000
 /** A running task whose file has not changed for this long is shown as stalled. */
 const STALE_MS = 30 * 1000
+/** ...and after this long its wrapper is taken to be gone. */
+const LOST_MS = 5 * 60 * 1000
+const RECENT_MAX = 8
 
 const tasks = atom({ plugin: 'progress-panel', key: 'tasks' } as const, [], { shape: 'tasks-1' })
 const clearedBefore = atom({ plugin: 'progress-panel', key: 'clearedBefore' } as const, 0)
 const dirAtom = atom({ plugin: 'progress-panel', key: 'dir' } as const, '')
 
 type Raw = Record<string, unknown>
+type Phase = 'running' | 'stalled' | 'lost' | 'done' | 'failed'
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
@@ -49,6 +53,17 @@ function toTask(r: Raw): Task | null {
   }
 }
 
+function phase(t: Task, now: number): Phase {
+  if (t.state === 'done') return 'done'
+  if (t.state !== 'running') return 'failed'
+  const quiet = now - t.updatedMs
+  if (quiet > LOST_MS) return 'lost'
+  if (quiet > STALE_MS) return 'stalled'
+  return 'running'
+}
+
+// ---------- formatting ----------
+
 function human(b: number): string {
   const u = ['B', 'KB', 'MB', 'GB', 'TB']
   let v = b
@@ -60,7 +75,8 @@ function human(b: number): string {
   return i === 0 ? `${Math.round(v)} B` : `${v.toFixed(v >= 100 ? 0 : 1)} ${u[i]}`
 }
 
-function dur(s: number): string {
+/** 0:42, 12:05, 1:02:33 */
+function clock(s: number): string {
   const t = Math.max(0, Math.round(s))
   const h = Math.floor(t / 3600)
   const m = Math.floor((t % 3600) / 60)
@@ -69,33 +85,53 @@ function dur(s: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`
 }
 
+/** 12 s, 4 min, 2 h 5 min */
+function span(s: number): string {
+  const t = Math.max(0, Math.round(s))
+  if (t < 60) return `${t} s`
+  if (t < 3600) return `${Math.round(t / 60)} min`
+  const h = Math.floor(t / 3600)
+  const m = Math.round((t % 3600) / 60)
+  return m > 0 ? `${h} h ${m} min` : `${h} h`
+}
+
+function ago(ms: number): string {
+  return ms < 45_000 ? 'just now' : `${span(ms / 1000)} ago`
+}
+
 function sizeText(t: Task): string | null {
-  if (t.bytesDone !== null && t.bytesTotal !== null) return `${human(t.bytesDone)} / ${human(t.bytesTotal)}`
+  if (t.bytesDone !== null && t.bytesTotal !== null) return `${human(t.bytesDone)} of ${human(t.bytesTotal)}`
   if (t.bytesDone !== null) return human(t.bytesDone)
   return null
 }
 
-function figures(t: Task, now: number): string {
+/** The reason a task failed, in words. */
+function failure(t: Task): string {
+  const code = t.exitCode
+  if (code === 130 || code === -1073741510 || t.error === 'interrupted') return 'interrupted (Ctrl+C)'
+  if (t.error && !/^exit code /.test(t.error)) return t.error
+  if (code === null) return 'failed'
+  if (code < 0) return `exit code 0x${(code >>> 0).toString(16).toUpperCase()}`
+  return `exit code ${code}`
+}
+
+function sourceNote(t: Task): string {
+  if (t.source === 'estimate') {
+    return t.netScope === 'system' ? 'estimate · whole-machine network traffic' : 'estimate · network traffic of the command'
+  }
+  if (t.source === 'output') return 'read from the command output'
+  if (t.source === 'exact') return 'exact'
+  return 'waiting for figures'
+}
+
+function statusFigures(t: Task, now: number): string {
   const parts: string[] = []
   if (t.percent !== null) parts.push(`${Math.floor(t.percent)}%`)
   const size = sizeText(t)
   if (size) parts.push(size)
-  if (t.state === 'running') {
-    if (t.speedBps !== null) parts.push(`${human(t.speedBps)}/s`)
-    if (t.etaS !== null) parts.push(`ETA ${dur(t.etaS)}`)
-    else parts.push(`${dur((now - t.startedMs) / 1000)} elapsed`)
-  } else {
-    parts.push(`took ${dur((t.updatedMs - t.startedMs) / 1000)}`)
-  }
+  if (t.speedBps !== null) parts.push(`${human(t.speedBps)}/s`)
+  parts.push(t.etaS !== null ? `${clock(t.etaS)} left` : `${clock((now - t.startedMs) / 1000)} elapsed`)
   return parts.join(' · ')
-}
-
-function sourceNote(t: Task): string | null {
-  if (t.source === 'estimate') {
-    return t.netScope === 'system' ? 'estimate: network traffic of the whole machine' : 'estimate: network traffic of the command'
-  }
-  if (t.source === 'output') return 'from the command output'
-  return null
 }
 
 async function stateDir($: EngineInterface): Promise<string> {
@@ -162,10 +198,12 @@ export const register: Register = on => {
           if (!isFirstPoll) {
             if (before === undefined && t.state === 'running') hasNewRunning = true
             if ((before === 'running' || before === undefined) && t.state !== 'running' && now - t.updatedMs < 60_000) {
+              const size = t.bytesTotal ?? t.bytesDone
+              const took = span((t.updatedMs - t.startedMs) / 1000)
               if (t.state === 'done') {
-                $.ui.toast(`✅ Done: ${t.label}${sizeText(t) ? ` (${sizeText(t)})` : ''}`, { timeoutMs: 8000 })
+                $.ui.toast(`✓ ${t.label} finished${size !== null ? ` · ${human(size)}` : ''} · ${took}`, { timeoutMs: 8000 })
               } else {
-                $.ui.toast(`❌ Failed: ${t.label}${t.error ? ` — ${t.error}` : ''}`, { timeoutMs: 12000 })
+                $.ui.toast(`✕ ${t.label} failed · ${failure(t)}`, { timeoutMs: 12000 })
               }
             }
           }
@@ -174,21 +212,23 @@ export const register: Register = on => {
         isFirstPoll = false
 
         const cut = await read($, clearedBefore)
-        const shown = list.filter(
-          t => t.state === 'running' || (now - t.updatedMs < KEEP_FINISHED_MS && t.updatedMs > cut),
-        )
+        const shown = list.filter(t => {
+          const p = phase(t, now)
+          if (p === 'running' || p === 'stalled') return true
+          return now - t.updatedMs < KEEP_FINISHED_MS && t.updatedMs > cut
+        })
         const prev = await read($, tasks)
         if (JSON.stringify(prev) !== JSON.stringify(shown)) {
           await update($, tasks, () => shown)
         }
 
-        const running = list.filter(t => t.state === 'running' && now - t.updatedMs < STALE_MS * 4)
+        const running = list.filter(t => phase(t, now) === 'running')
         if (running.length === 0) {
           $.ui.status(undefined)
         } else {
           const t = running[running.length - 1] as Task
           const more = running.length > 1 ? ` (+${running.length - 1})` : ''
-          $.ui.status(`⬇ ${t.label}: ${figures(t, now)}${more}`)
+          $.ui.status(`${t.kind === 'download' ? '⬇' : '▶'} ${t.label} · ${statusFigures(t, now)}${more}`)
         }
         if (hasNewRunning) void $.ui.open({ id: PANE, title: TITLE })
       } finally {
@@ -209,7 +249,7 @@ export const register: Register = on => {
     await $.ui.open({ id: PANE, title: TITLE })
     const list = await read($, tasks)
     const running = list.filter(t => t.state === 'running').length
-    return { text: `Progress pane opened (${running} running, ${list.length - running} finished).` }
+    return { text: `Progress pane opened (${running} running, ${list.length - running} recent).` }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -217,61 +257,155 @@ export const register: Register = on => {
     const list = await read($, tasks)
     const dir = await read($, dirAtom)
     const now = await $.clock.now()
-    const ordered = [...list.filter(t => t.state === 'running'), ...list.filter(t => t.state !== 'running').reverse()]
-    const finished = list.filter(t => t.state !== 'running').length
+
+    const active = list.filter(t => {
+      const p = phase(t, now)
+      return p === 'running' || p === 'stalled'
+    })
+    const recent = list
+      .filter(t => !active.includes(t))
+      .sort((a, b) => b.updatedMs - a.updatedMs)
+      .slice(0, RECENT_MAX)
+    const totalSpeed = active.reduce((s, t) => s + (phase(t, now) === 'running' ? (t.speedBps ?? 0) : 0), 0)
+    const hosts = new Set(list.map(t => t.host).filter(h => h !== ''))
+    const showHost = hosts.size > 1
+
+    const card = (t: Task) => {
+      const p = phase(t, now)
+      const isStalled = p === 'stalled'
+      const icon = t.kind === 'download' ? '⬇' : '▶'
+      const pct = t.percent
+      const left =
+        t.etaS !== null ? `${clock(t.etaS)} left` : `${clock((now - t.startedMs) / 1000)} elapsed`
+      const right = isStalled
+        ? `no update for ${span((now - t.updatedMs) / 1000)}`
+        : [t.speedBps !== null ? `${human(t.speedBps)}/s` : null, left].filter(Boolean).join('  ·  ')
+      const meta = [t.kind === 'download' ? 'Download' : 'Command', showHost ? t.host : null, sourceNote(t)]
+        .filter(Boolean)
+        .join('  ·  ')
+      return (
+        <Box
+          key={t.id}
+          flexDirection="column"
+          gap="sm"
+          padding="md"
+          borderStyle="round"
+          borderColor={isStalled ? 'warning' : 'promptBorder'}
+        >
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md">
+            <Box flexShrink={1}>
+              <Text weight="semibold" wrap="truncate-end">
+                {icon} {t.label}
+              </Text>
+            </Box>
+            <Text size="heading" weight="bold" tabular color={isStalled ? 'warning' : undefined}>
+              {pct !== null ? `${Math.floor(pct)}%` : isStalled ? '⏸' : '…'}
+            </Text>
+          </Box>
+          <Progress
+            label={t.label}
+            value={pct === null ? undefined : pct}
+            max={100}
+            valueText={pct !== null ? `${Math.floor(pct)}%` : 'running'}
+            color={isStalled ? 'warning' : 'suggestion'}
+          />
+          <Box flexDirection="row" justifyContent="space-between" gap="md">
+            <Text tabular>{sizeText(t) ?? (t.source === 'none' ? 'starting…' : '')}</Text>
+            <Text tabular dimColor={!isStalled} color={isStalled ? 'warning' : undefined}>
+              {right}
+            </Text>
+          </Box>
+          <Text size="caption" dimColor>
+            {meta}
+          </Text>
+          {t.lastLine !== null && t.kind === 'command' && (
+            <Text size="caption" mono dimColor wrap="truncate-end" maxLines={1}>
+              {t.lastLine}
+            </Text>
+          )}
+        </Box>
+      )
+    }
+
+    const row = (t: Task) => {
+      const p = phase(t, now)
+      const isOk = p === 'done'
+      const icon = isOk ? '✓' : p === 'lost' ? '⚠' : '✕'
+      const color = isOk ? 'success' : p === 'lost' ? 'warning' : 'error'
+      const size = t.bytesTotal ?? t.bytesDone
+      const detail = isOk
+        ? [size !== null && size > 0 ? human(size) : null, span((t.updatedMs - t.startedMs) / 1000), ago(now - t.updatedMs)]
+            .filter(Boolean)
+            .join('  ·  ')
+        : p === 'lost'
+          ? `stopped reporting ${ago(now - t.updatedMs)}`
+          : `${failure(t)}  ·  ${ago(now - t.updatedMs)}`
+      return (
+        <Box key={t.id} flexDirection="row" justifyContent="space-between" alignItems="center" gap="md" paddingY="xs">
+          <Box flexDirection="row" gap="sm" flexShrink={1}>
+            <Text color={color} weight="bold">
+              {icon}
+            </Text>
+            <Text wrap="truncate-end">
+              {t.label}
+              {showHost ? ` · ${t.host}` : ''}
+            </Text>
+          </Box>
+          <Text size="footnote" tabular dimColor={isOk} color={isOk ? undefined : color} wrap="truncate-end">
+            {detail}
+          </Text>
+        </Box>
+      )
+    }
 
     return (
-      <Box flexDirection="column" gap="md">
-        {ordered.length === 0 && (
-          <Box flexDirection="column" gap="sm">
-            <Text dimColor>Nothing running.</Text>
-            <Text dimColor>Start a download with `dl &lt;url&gt;` or wrap an installer with `dl run -- &lt;command&gt;`.</Text>
-            {dir !== '' && <Text dimColor>Watching {dir}</Text>}
+      <Box flexDirection="column" gap="lg" padding="sm">
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+          <Text size="title" weight="bold">
+            {active.length > 0 ? `${active.length} running` : 'All quiet'}
+          </Text>
+          {totalSpeed > 0 && (
+            <Text size="body" tabular dimColor>
+              {human(totalSpeed)}/s
+            </Text>
+          )}
+        </Box>
+
+        {active.length === 0 && (
+          <Box flexDirection="column" gap="sm" padding="md" borderStyle="round" borderColor="promptBorder">
+            <Text dimColor>Nothing is downloading right now. Wrap a long job with dl and it shows up here:</Text>
+            <Box mono flexDirection="column">
+              <Text size="footnote">dl https://example.com/big.iso</Text>
+              <Text size="footnote">dl run -- winget install Git.Git</Text>
+            </Box>
+            {dir !== '' && (
+              <Text size="caption" dimColor>
+                Watching {dir}
+              </Text>
+            )}
           </Box>
         )}
-        {ordered.map(t => {
-          const isStale = t.state === 'running' && now - t.updatedMs > STALE_MS
-          const mark = t.state === 'done' ? '✅' : t.state === 'failed' ? '❌' : isStale ? '⏸' : '⬇'
-          const note = sourceNote(t)
-          const pct = t.state === 'done' && t.percent === null ? 100 : t.percent
-          return (
-            <Box key={t.id} flexDirection="column" gap="xs">
-              <Box flexDirection="row" gap="sm">
-                <Text bold>
-                  {mark} {t.label}
-                </Text>
-                <Text dimColor>
-                  {t.kind === 'download' ? 'download' : 'command'}
-                  {t.host ? ` · ${t.host}` : ''}
-                  {isStale ? ' · no update for ' + dur((now - t.updatedMs) / 1000) : ''}
-                </Text>
-              </Box>
-              <Progress
-                label={t.label}
-                value={pct === null ? undefined : pct}
-                max={100}
-                valueText={figures(t, now)}
-                color={t.state === 'failed' ? 'error' : t.state === 'done' ? 'success' : undefined}
+
+        {active.map(card)}
+
+        {recent.length > 0 && (
+          <Box flexDirection="column" gap="xs">
+            <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+              <Text size="footnote" weight="semibold" dimColor>
+                RECENT
+              </Text>
+              <Button
+                key="clear"
+                label="Clear"
+                variant="secondary"
+                onPress={async () => {
+                  const at = await $.clock.now()
+                  await update($, clearedBefore, () => at)
+                  await update($, tasks, l => l.filter(t => t.state === 'running' && at - t.updatedMs <= LOST_MS))
+                }}
               />
-              {note !== null && t.state === 'running' && <Text dimColor>{note}</Text>}
-              {t.state === 'failed' && (
-                <Text color="error">{t.error ?? `exit code ${t.exitCode ?? '?'}`}</Text>
-              )}
-              {t.lastLine !== null && t.state === 'running' && <Text dimColor>{t.lastLine.slice(0, 160)}</Text>}
             </Box>
-          )
-        })}
-        {finished > 0 && (
-          <Box flexDirection="row" justifyContent="flex-end">
-            <Button
-              key="clear"
-              label="Clear finished"
-              onPress={async () => {
-                const at = await $.clock.now()
-                await update($, clearedBefore, () => at)
-                await update($, tasks, l => l.filter(t => t.state === 'running'))
-              }}
-            />
+            {recent.map(row)}
           </Box>
         )}
       </Box>
