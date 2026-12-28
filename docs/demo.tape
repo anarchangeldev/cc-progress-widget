@@ -34,7 +34,7 @@ Enter
 Type "dl run -- curl -L --limit-rate 12M -o big.iso https://ash-speed.hetzner.com/100MB.bin"
 Sleep 500ms
 Enter
-Wait+Screen@40s /100 +100M +100 +100M/
+Wait+Screen@40s /100 +100(\.0)?M +100 +100(\.0)?M/
 Sleep 1.5s
 
 Type "dl run --label 'flaky install' -- false"
