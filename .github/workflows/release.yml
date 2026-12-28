@@ -14,25 +14,31 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: dl-windows-x86_64.exe, bin: dl.exe }
-          - { os: macos-latest, target: aarch64-apple-darwin, asset: dl-macos-aarch64, bin: dl }
-          - { os: macos-latest, target: x86_64-apple-darwin, asset: dl-macos-x86_64, bin: dl }
+          # one macOS runner builds both: the Intel build is cross-compiled,
+          # since macOS runners can be scarce
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: dl-macos-aarch64, bin: dl, extra: x86_64-apple-darwin, extra_asset: dl-macos-x86_64 }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, asset: dl-linux-x86_64, bin: dl }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add ${{ matrix.target }}
+      - run: rustup target add ${{ matrix.target }} ${{ matrix.extra }}
       - run: cargo test --release
         working-directory: dl
-        if: matrix.target != 'x86_64-apple-darwin'
       - run: cargo build --release --target ${{ matrix.target }}
         working-directory: dl
+      - run: cargo build --release --target ${{ matrix.extra }}
+        working-directory: dl
+        if: matrix.extra
       - shell: bash
-        run: cp dl/target/${{ matrix.target }}/release/${{ matrix.bin }} ${{ matrix.asset }}
+        run: |
+          mkdir out
+          cp dl/target/${{ matrix.target }}/release/${{ matrix.bin }} out/${{ matrix.asset }}
+          if [ -n "${{ matrix.extra }}" ]; then cp dl/target/${{ matrix.extra }}/release/${{ matrix.bin }} out/${{ matrix.extra_asset }}; fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          path: out/*
 
   # The release is published only once every binary is built, so
   # releases/latest never points at a release with missing assets.
