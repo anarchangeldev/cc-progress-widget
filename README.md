@@ -17,7 +17,7 @@ Two parts:
 ## Use
 
 ```sh
-dl https://speed.cloudflare.com/__down?bytes=100000000 -o test100.bin   # exact progress
+dl https://fsn1-speed.hetzner.com/100MB.bin                               # exact progress
 dl run -- winget install --id Git.Git -e                                  # wrapped installer
 dl run --label "VS Build Tools" --watch "C:\Program Files (x86)\Microsoft Visual Studio" --total 6GB -- vs_buildtools.exe --passive
 dl run -- brew install ffmpeg
@@ -39,6 +39,14 @@ terminal (a background command, a log file), it writes clean lines instead and
 repeats a progress line at most every 5 s, so logs stay readable.
 
 The exit code is the command's. Ctrl-C ends the command and marks the task failed.
+Input reaches the command too, typed or piped (`echo y | dl run -- …`).
+
+**Is it transparent?** With a terminal, yes: you see exactly what the command
+draws. Two things differ when output goes to a pipe or a file: a pseudo terminal
+merges stderr into stdout, and progress redraws are thinned to one line per 5 s.
+When a script needs the command's exact output, use `dl run --no-pty -- …`:
+stdout and stderr are passed byte for byte to their own streams (progress is
+then read only from what the command prints when it is not on a terminal).
 
 ## Install on a new device
 
@@ -86,6 +94,9 @@ box, then **Plugins**, **Add marketplace** with `anarchangeldev/cc-progress-widg
 then **Add plugin**.
 
 The pane opens by itself when a new task starts; `/progress` opens it any time.
+Installing adds the plugin and the marketplace to `~/.claude/settings.json`
+(`enabledPlugins`, `extraKnownMarketplaces`). The plugin only reads the status
+folder; it sends nothing anywhere. A new session (or `/reload-plugins`) loads it.
 
 ### Uninstall
 

@@ -29,7 +29,8 @@ RUN OPTIONS:
   --label TEXT     name shown in the panel (default: the command)
   --watch PATH     also measure growth of this folder/file (disk estimate)
   --total SIZE     expected size (e.g. 2.5GB) so an estimate gets percent/ETA
-  --no-pty         use plain pipes instead of a pseudo terminal
+  --no-pty         transparent pipes: stdout/stderr passed byte for byte
+                   (use it when a script parses the output)
 
 Status files: <dir>/tasks/<id>.json, written atomically every 0.5 s.
 ";
@@ -46,7 +47,10 @@ fn main() {
             0
         }
         Some("run") => cmd_run(&args[1..]),
-        Some("list") | Some("ls") => cmd_list(&args[1..]),
+        Some("list") | Some("ls") => {
+            status::mark_orphans();
+            cmd_list(&args[1..])
+        }
         Some("clean") => {
             let n = status::cleanup(status::keep_duration());
             println!("removed {n} task file(s)");
@@ -399,6 +403,35 @@ fn file_name_from_url(url: &str) -> String {
     }
 }
 
+/// `C:\\tools\\npm.cmd install -g C:\\x\\pkg` -> `npm install -g pkg`
+fn short_label(argv: &[String]) -> String {
+    let base = |a: &str| -> String {
+        let b = a.rsplit(['/', '\\']).next().unwrap_or(a);
+        b.to_string()
+    };
+    let mut parts = vec![];
+    if let Some(p) = argv.first() {
+        let b = base(p);
+        let lower = b.to_ascii_lowercase();
+        let stem = [".exe", ".cmd", ".bat", ".com"]
+            .iter()
+            .find(|e| lower.ends_with(*e))
+            .map(|e| b[..b.len() - e.len()].to_string())
+            .unwrap_or(b);
+        parts.push(stem);
+    }
+    for a in argv.iter().skip(1) {
+        let looks_like_path = (a.contains('/') || a.contains('\\')) && !a.contains("://");
+        parts.push(if looks_like_path { base(a) } else { a.clone() });
+    }
+    let s = parts.join(" ");
+    if s.chars().count() > 60 {
+        format!("{}…", s.chars().take(59).collect::<String>())
+    } else {
+        s
+    }
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| status::path_str(p))
 }
@@ -452,7 +485,7 @@ fn cmd_run(args: &[String]) -> i32 {
     }
     status::cleanup(status::keep_duration());
 
-    let default_label: String = argv.join(" ").chars().take(80).collect();
+    let default_label = short_label(&argv);
     let mut st = new_status("command", label.unwrap_or(default_label));
     st.command = Some(argv.clone());
     let watch = watch.map(|w| if w.is_absolute() { w } else { std::env::current_dir().unwrap_or_default().join(w) });
@@ -515,14 +548,35 @@ fn run_pty(argv: &[String], track: &Track, sink: &Arc<Mutex<OutputSink>>) -> Res
     // forward our stdin so prompts (licence questions etc.) can be answered.
     // The writer stays open either way: closing ConPTY's input ends the child
     // as if Ctrl-C was pressed.
-    if std::io::stdin().is_terminal() {
+    {
         let writer = writer.clone();
+        let stdin_tty = std::io::stdin().is_terminal();
         thread::spawn(move || {
             let mut b = [0u8; 1024];
             let mut stdin = std::io::stdin();
+            // at EOF stop reading but keep the writer: closing it would end the child
             while let Ok(n) = stdin.read(&mut b) {
+                if n == 0 {
+                    break;
+                }
+                // a console takes Enter as \r: translate piped \n / \r\n on Windows
+                let data: Vec<u8> = if cfg!(windows) && !stdin_tty {
+                    let mut v = Vec::with_capacity(n);
+                    for (i, &c) in b[..n].iter().enumerate() {
+                        if c == b'\n' {
+                            if i == 0 || b[i - 1] != b'\r' {
+                                v.push(b'\r');
+                            }
+                        } else {
+                            v.push(c);
+                        }
+                    }
+                    v
+                } else {
+                    b[..n].to_vec()
+                };
                 let mut w = writer.lock().unwrap();
-                if n == 0 || w.write_all(&b[..n]).is_err() {
+                if w.write_all(&data).is_err() {
                     break;
                 }
                 let _ = w.flush();
@@ -592,9 +646,13 @@ fn run_pipes(argv: &[String], track: &Track, sink: &Arc<Mutex<OutputSink>>) -> R
         Box::new(child.stdout.take().unwrap()),
         Box::new(child.stderr.take().unwrap()),
     ];
-    for mut r in streams {
+    // --no-pty is the transparent mode: stdout goes to stdout and stderr to
+    // stderr, byte for byte, whatever they are connected to
+    let _ = sink;
+    let quiet = Arc::new(Mutex::new(OutputSink::silent()));
+    for (idx, mut r) in streams.into_iter().enumerate() {
         let track = track.clone();
-        let sink = sink.clone();
+        let quiet = quiet.clone();
         let split = split.clone();
         handles.push(thread::spawn(move || {
             let mut buf = [0u8; 16 * 1024];
@@ -602,8 +660,16 @@ fn run_pipes(argv: &[String], track: &Track, sink: &Arc<Mutex<OutputSink>>) -> R
                 if n == 0 {
                     break;
                 }
-                sink.lock().unwrap().raw(&buf[..n]);
-                absorb(&mut split.lock().unwrap(), &buf[..n], &track, &sink);
+                if idx == 0 {
+                    let mut o = std::io::stdout();
+                    let _ = o.write_all(&buf[..n]);
+                    let _ = o.flush();
+                } else {
+                    let mut o = std::io::stderr();
+                    let _ = o.write_all(&buf[..n]);
+                    let _ = o.flush();
+                }
+                absorb(&mut split.lock().unwrap(), &buf[..n], &track, &quiet);
             }
         }));
     }
@@ -680,14 +746,18 @@ struct OutputSink {
     tty: bool,
     last_progress: Option<Instant>,
     pending_progress: Option<String>,
+    silent: bool,
 }
 
 impl OutputSink {
     fn new(tty: bool) -> Self {
-        OutputSink { tty, last_progress: None, pending_progress: None }
+        OutputSink { tty, last_progress: None, pending_progress: None, silent: false }
+    }
+    fn silent() -> Self {
+        OutputSink { tty: true, last_progress: None, pending_progress: None, silent: true }
     }
     fn raw(&mut self, b: &[u8]) {
-        if self.tty {
+        if self.tty && !self.silent {
             let mut o = std::io::stdout();
             let _ = o.write_all(b);
             let _ = o.flush();

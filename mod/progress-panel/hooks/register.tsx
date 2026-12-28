@@ -25,6 +25,7 @@ const dirAtom = atom({ plugin: 'progress-panel', key: 'dir' } as const, '')
 type Raw = Record<string, unknown>
 type Phase = 'running' | 'stalled' | 'lost' | 'done' | 'failed'
 
+const short = (s: string, n = 48) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 
@@ -200,9 +201,9 @@ export const register: Register = on => {
               const size = t.bytesTotal ?? t.bytesDone
               const took = span((t.updatedMs - t.startedMs) / 1000)
               if (t.state === 'done') {
-                $.ui.toast(`✓ ${t.label} finished${size !== null ? ` · ${human(size)}` : ''} · ${took}`, { timeoutMs: 8000 })
+                $.ui.toast(`✓ ${short(t.label)} finished${size !== null ? ` · ${human(size)}` : ''} · ${took}`, { timeoutMs: 8000 })
               } else {
-                $.ui.toast(`✕ ${t.label} failed · ${failure(t)}`, { timeoutMs: 12000 })
+                $.ui.toast(`✕ ${short(t.label)} failed · ${failure(t)}`, { timeoutMs: 12000 })
               }
             }
           }
@@ -227,7 +228,7 @@ export const register: Register = on => {
         } else {
           const t = running[running.length - 1] as Task
           const more = running.length > 1 ? ` (+${running.length - 1})` : ''
-          $.ui.status(`${t.kind === 'download' ? '⬇' : '▶'} ${t.label} ${statusFigures(t, now)}${more}`)
+          $.ui.status(`${t.kind === 'download' ? '⬇' : '▶'} ${short(t.label, 32)} ${statusFigures(t, now)}${more}`)
         }
         if (hasNewRunning) void $.ui.open({ id: PANE, title: TITLE })
       } finally {
@@ -252,7 +253,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Progress, Button } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const list = await read($, tasks)
     const dir = await read($, dirAtom)
     const now = await $.clock.now()
@@ -297,19 +298,23 @@ export const register: Register = on => {
                 {icon} {t.label}
               </Text>
             </Box>
-            <Text size="heading" weight="bold" tabular color={isStalled ? 'warning' : undefined}>
-              {pct !== null ? `${Math.floor(pct)}%` : isStalled ? '⏸' : '…'}
-            </Text>
+            {pct !== null && (
+              <Text size="heading" weight="bold" tabular color={isStalled ? 'warning' : undefined}>
+                {`${Math.floor(pct)}%`}
+              </Text>
+            )}
           </Box>
-          {pct !== null ? (
-            <Box width="100%" height={0.3} backgroundColor="promptBorder">
+          <Box width="100%" height={0.3} backgroundColor="promptBorder">
+            {pct !== null && (
               <Box width={`${Math.max(1, Math.min(100, Math.round(pct)))}%`} height={0.3} backgroundColor={isStalled ? 'warning' : 'suggestion'} />
-            </Box>
-          ) : (
-            <Progress label={t.label} valueText={isStalled ? 'stalled' : 'running'} color={isStalled ? 'warning' : 'suggestion'} />
-          )}
+            )}
+          </Box>
           <Box flexDirection="row" justifyContent="space-between" gap="md">
-            <Text tabular>{sizeText(t) ?? (t.source === 'none' ? 'starting…' : '')}</Text>
+            <Text tabular dimColor={t.source === 'estimate'}>
+              {t.source === 'estimate' && t.bytesTotal === null && t.bytesDone !== null
+                ? `≈ ${human(t.bytesDone)} received`
+                : (sizeText(t) ?? (t.source === 'none' ? 'starting…' : ' '))}
+            </Text>
             <Text tabular dimColor={!isStalled} color={isStalled ? 'warning' : undefined}>
               {right}
             </Text>

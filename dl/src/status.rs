@@ -162,6 +162,7 @@ pub fn cleanup(keep: Duration) -> usize {
     let now = now_ms();
     let keep_ms = keep.as_millis() as u64;
     let mut n = 0;
+    mark_orphans();
     for (p, st) in read_all() {
         let age = now.saturating_sub(st.updated_ms);
         if age > keep_ms {
@@ -207,4 +208,38 @@ pub fn os_name() -> String {
 
 pub fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
+}
+
+/// A task still marked running whose wrapper process is gone (killed, crashed,
+/// machine restarted) is marked failed, so readers stop showing it as running.
+pub fn mark_orphans() {
+    use sysinfo::{Pid, ProcessesToUpdate, System};
+    let now = now_ms();
+    let stale: Vec<Status> = read_all()
+        .into_iter()
+        .map(|(_, s)| s)
+        .filter(|s| s.state == "running" && now.saturating_sub(s.updated_ms) > 10_000)
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    let Ok(mut sys) = System::new() else { return };
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let me = std::process::id();
+    let host = host_name();
+    for mut st in stale {
+        if st.host != host || st.pid == me {
+            continue;
+        }
+        let alive = sys
+            .process(Pid::from_u32(st.pid))
+            .map(|p| p.name().to_string_lossy().to_ascii_lowercase().starts_with("dl"))
+            .unwrap_or(false);
+        if !alive {
+            st.state = "failed".into();
+            st.error = Some("dl stopped before the task ended".into());
+            st.finished_at = Some(iso(st.updated_ms));
+            let _ = write(&st);
+        }
+    }
 }
