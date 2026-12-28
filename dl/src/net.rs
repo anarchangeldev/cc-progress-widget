@@ -129,7 +129,11 @@ impl NetMeter {
 #[cfg(target_os = "macos")]
 fn process_tree(root: u32) -> std::collections::HashSet<u32> {
     use sysinfo::{ProcessesToUpdate, System};
-    let mut sys = System::new();
+    let mut set = std::collections::HashSet::new();
+    let Ok(mut sys) = System::new() else {
+        set.insert(root);
+        return set;
+    };
     sys.refresh_processes(ProcessesToUpdate::All, true);
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for (pid, p) in sys.processes() {
@@ -137,7 +141,6 @@ fn process_tree(root: u32) -> std::collections::HashSet<u32> {
             children.entry(pp.as_u32()).or_default().push(pid.as_u32());
         }
     }
-    let mut set = std::collections::HashSet::new();
     let mut stack = vec![root];
     while let Some(p) = stack.pop() {
         if set.insert(p) {
