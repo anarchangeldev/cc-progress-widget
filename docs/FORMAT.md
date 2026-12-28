@@ -46,6 +46,7 @@ writes in progress: ignore them.
 | `pid` | number | PID of the `dl` process. |
 | `started_at` / `updated_at` / `finished_at` | string (RFC 3339, UTC) | Times; `finished_at` is null while running. |
 | `started_ms` / `updated_ms` | number | The same as Unix milliseconds (easier to compare). |
+| `progress_ms` | number \| null | When `bytes_done` or `percent` last changed. A running task whose `updated_ms - progress_ms` grows is **stalled**: the wrapper lives, but no data comes. (Added in 0.1.3; absent in older files.) |
 | `state` | `"running"` \| `"done"` \| `"failed"` | `failed` includes non-zero exit, network errors and Ctrl-C. |
 | `bytes_total` | number \| null | Size when known. |
 | `bytes_done` | number \| null | Bytes so far (see `source`). |
@@ -79,9 +80,13 @@ writes in progress: ignore them.
 
 ## Staleness
 
-A file with `state: "running"` whose `updated_ms` is more than ~30 s old means
-the wrapper is paused or was killed; show it as stalled. (A tray widget may check
-whether `pid` still exists.)
+- `state: "running"` and `updated_ms` more than ~30 s old: the wrapper is paused
+  or was killed. `dl` marks such tasks `failed` ("dl stopped before the task
+  ended") once their `pid` is gone, the next time any `dl` starts.
+- `state: "running"`, fresh `updated_ms`, but `updated_ms - progress_ms` over
+  ~20 s: the transfer is stalled. Downloads fail after `--stall` seconds
+  (default 30) with `error: "stalled: no data for 30 s"`; wrapped commands are
+  never killed for being quiet.
 
 ## Example
 

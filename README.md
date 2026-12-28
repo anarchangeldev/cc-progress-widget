@@ -26,6 +26,8 @@ progress bars (they redraw one line with `\r` and console control codes), so eve
 Claude ends up guessing from folder sizes. **`dl` wraps the job, reads its
 progress, and writes it to a tiny JSON file. The Claude panel shows it live.**
 
+<p align="center"><img src="docs/demo.gif" alt="dl in a terminal: an exact download, a wrapped curl, a failing command and dl list" width="90%"></p>
+
 <table>
   <tr>
     <td width="58%"><img src="docs/panel.png" alt="The Progress pane in the Claude desktop app"></td>
@@ -49,6 +51,8 @@ progress, and writes it to a tiny JSON file. The Claude panel shows it live.**
 | ▶ **Any command** | `dl run -- <cmd>` runs it in a pseudo terminal, so installers still draw their bars, and parses them: `12 MB / 50 MB`, `45%`, `[====> ] 120/480`, curl's meter, rustup, winget, brew. |
 | 📡 **Estimates when there is nothing to parse** | Network bytes received (by the process tree on macOS, by the machine on Windows/Linux) and, with `--watch <dir>`, how much a folder grew. `--total 6GB` turns that into percent and ETA. Always marked as an estimate. |
 | 🪟 **Transparent** | Exit code, stdin (typed or piped) and output pass through. `--no-pty` passes stdout and stderr byte for byte. |
+| 🖥 **Tray / menu bar** | `dl tray`: a ring icon that fills with the progress, a tooltip, a menu of running and recent tasks (click to reveal the file), system notifications. Windows tray, macOS menu bar (with the percent beside the icon). |
+| ⏱ **Stall watch** | A download that gets no data for 30 s fails with a clear error instead of hanging. `--stall 0` waits forever, `--retries 3` resumes where it stopped. Stalled tasks show orange in the panel and tray. |
 | 🔔 **Toasts** | `✓ ubuntu.iso finished · 5.0 GB · 3 min` / `✕ npm install failed · exit code 1`. |
 | 🧹 **Self-cleaning** | Atomic writes, finished tasks expire after 24 h, a killed wrapper is marked failed. |
 | 🔒 **Local only** | Nothing leaves your machine. No daemon, no network calls besides the download itself. |
@@ -63,7 +67,7 @@ flowchart LR
   C --> D[Pane]
   C --> E[Status line]
   C --> F[Toast on finish / fail]
-  B -.->|same files| G["tray / menu bar widget<br>(planned)"]
+  B -->|polls every 1 s| G["dl tray<br>Windows tray · macOS menu bar"]
 ```
 
 ## Install
@@ -91,7 +95,19 @@ Puts `dl` in `~/.local/bin`. It prints the PATH line to add if needed; it does n
 Both scripts download the binary of the latest release and fall back to
 `cargo build --release` (`-FromSource` / `DL_FROM_SOURCE=1` forces a build).
 
-### 2. The Claude panel
+### 2. Tray / menu bar (optional)
+
+```sh
+dl tray              # start it in the background
+dl tray --autostart  # and start it at every login (--no-autostart undoes it)
+dl tray --stop
+```
+
+Autostart writes one entry: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\dl-tray`
+on Windows, `~/Library/LaunchAgents/com.github.anarchangeldev.dl-tray.plist` on macOS.
+On Windows 11 a new tray icon starts in the overflow (^): drag it to the taskbar to keep it in view.
+
+### 3. The Claude panel
 
 In the **Claude desktop app**: click **+** next to the prompt box → **Plugins** →
 **Add marketplace** `anarchangeldev/cc-progress-widget` → **Add plugin** `progress-panel`.
@@ -112,6 +128,8 @@ marketplace to `~/.claude/settings.json`. The plugin only reads the status folde
 ```sh
 dl https://fsn1-speed.hetzner.com/100MB.bin                 # exact progress
 dl https://example.com/big.iso -o ~/Downloads/big.iso
+dl --limit 5MB --retries 3 https://example.com/big.iso   # cap the speed, resume after drops
+dl --stall 0 https://slow.example.com/file               # never give up on a quiet server
 
 dl run -- winget install --id Git.Git -e                     # installers
 dl run -- brew install ffmpeg
@@ -161,6 +179,7 @@ Add a line like this to your `CLAUDE.md`:
 
 - `dl`: delete `%LOCALAPPDATA%\Programs\dl` (and its PATH entry) or `~/.local/bin/dl`.
 - Status files: `dl dir` shows the folder; delete it.
+- Tray: `dl tray --no-autostart` and `dl tray --stop`.
 - Panel: `/plugin uninstall progress-panel`, or remove it under **+** → **Plugins**.
 </details>
 
@@ -173,7 +192,7 @@ See **[docs/FORMAT.md](docs/FORMAT.md)**.
 
 - [x] `dl` wrapper for Windows, macOS, Linux
 - [x] Claude panel, status line, toasts
-- [ ] System tray (Windows) / menu bar (macOS, SwiftBar) widget
+- [x] Tray (Windows) / menu bar (macOS) widget
 - [ ] Phone widget, opt-in and private
 
 ## Build

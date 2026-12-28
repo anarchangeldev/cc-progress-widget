@@ -5,6 +5,8 @@
 mod net;
 mod parse;
 mod status;
+#[cfg(any(windows, target_os = "macos"))]
+mod tray;
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,11 +21,18 @@ const USAGE: &str = "\
 dl - downloads and long commands with visible progress
 
 USAGE:
-  dl <url> [-o FILE] [--label TEXT]         download a file (exact progress)
+  dl <url> [-o FILE] [--label TEXT] [DOWNLOAD OPTIONS]
+                                            download a file (exact progress)
   dl run [OPTIONS] -- <command> [args...]   run a command and track it
   dl list [--json] [--all]                  show tasks of this device
   dl clean                                  remove finished tasks older than PROGRESS_KEEP_HOURS (24)
   dl dir                                    print the status folder
+  dl tray [--autostart|--stop]              tray icon (Windows) / menu bar item (macOS)
+
+DOWNLOAD OPTIONS:
+  --limit RATE     cap the speed, e.g. 5MB (per second)
+  --stall SECS     fail when no data comes for this long (default 30; 0 = wait forever)
+  --retries N      instead of failing, try again N times, resuming where it stopped
 
 RUN OPTIONS:
   --label TEXT     name shown in the panel (default: the command)
@@ -55,6 +64,17 @@ fn main() {
             let n = status::cleanup(status::keep_duration());
             println!("removed {n} task file(s)");
             0
+        }
+        Some("tray") => {
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                tray::cmd_tray(&args[1..])
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                eprintln!("dl tray: only on Windows and macOS");
+                1
+            }
         }
         Some("dir") => {
             println!("{}", status::state_dir().display());
@@ -95,6 +115,7 @@ fn new_status(kind: &str, label: String) -> Status {
         updated_at: status::iso(ms),
         started_ms: ms,
         updated_ms: ms,
+        progress_ms: Some(ms),
         state: "running".into(),
         source: "none".into(),
         ..Default::default()
@@ -107,11 +128,12 @@ struct Deriver {
     bps: Option<f64>,
     last_pct: Option<(Instant, f64)>,
     pct_rate: Option<f64>,
+    moved: (Option<u64>, Option<f64>),
 }
 
 impl Deriver {
     fn new() -> Self {
-        Deriver { last_bytes: None, bps: None, last_pct: None, pct_rate: None }
+        Deriver { last_bytes: None, bps: None, last_pct: None, pct_rate: None, moved: (None, None) }
     }
 
     fn tick(&mut self, sh: &mut Shared) {
@@ -197,6 +219,15 @@ impl Deriver {
         };
 
         let ms = status::now_ms();
+        if (st.bytes_done, st.percent) != self.moved {
+            self.moved = (st.bytes_done, st.percent);
+            st.progress_ms = Some(ms);
+        }
+        // nothing comes in: say so rather than show the last speed
+        if st.progress_ms.map(|p| ms.saturating_sub(p) > 5_000).unwrap_or(false) && st.source != "none" {
+            st.speed_bps = Some(0.0);
+            st.eta_s = None;
+        }
         st.updated_ms = ms;
         st.updated_at = status::iso(ms);
         if let Err(e) = status::write(st) {
@@ -267,9 +298,46 @@ fn cmd_download(args: &[String]) -> i32 {
     let mut url = None;
     let mut out: Option<PathBuf> = None;
     let mut label = None;
+    let mut limit: Option<u64> = None;
+    let mut pat = Patience { stall: Some(Duration::from_secs(30)), retries: 0 };
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--stall" => {
+                i += 1;
+                match args.get(i).map(|s| s.trim_end_matches('s')) {
+                    Some("0") | Some("off") | Some("never") => pat.stall = None,
+                    Some(v) => match v.parse::<u64>() {
+                        Ok(n) => pat.stall = Some(Duration::from_secs(n)),
+                        Err(_) => {
+                            eprintln!("dl: --stall needs seconds, or 0 to wait forever");
+                            return 2;
+                        }
+                    },
+                    None => {
+                        eprintln!("dl: --stall needs seconds, or 0 to wait forever");
+                        return 2;
+                    }
+                }
+            }
+            "--retries" => {
+                i += 1;
+                match args.get(i).and_then(|v| v.parse::<u32>().ok()) {
+                    Some(n) => pat.retries = n,
+                    None => {
+                        eprintln!("dl: --retries needs a number");
+                        return 2;
+                    }
+                }
+            }
+            "--limit" => {
+                i += 1;
+                limit = args.get(i).and_then(|s| parse_size(s.trim_end_matches("/s")));
+                if limit.is_none() {
+                    eprintln!("dl: --limit needs a rate like 5MB or 500KB");
+                    return 2;
+                }
+            }
             "-o" | "--output" => {
                 i += 1;
                 out = args.get(i).map(PathBuf::from);
@@ -312,7 +380,7 @@ fn cmd_download(args: &[String]) -> i32 {
     let show = std::io::stderr().is_terminal();
     let ticker = spawn_ticker(track.clone(), stop.clone(), show);
 
-    let result = download(&url, &out, &track);
+    let result = download(&url, &out, &track, limit, &pat);
     stop.store(true, Ordering::Relaxed);
     let _ = ticker.join();
     match result {
@@ -336,61 +404,134 @@ fn cmd_download(args: &[String]) -> i32 {
     }
 }
 
-fn download(url: &str, out: &Path, track: &Track) -> Result<(), String> {
+/// How a download treats a connection that stops sending data.
+struct Patience {
+    /// No data for this long ends the attempt; None waits forever.
+    stall: Option<Duration>,
+    /// Further attempts (resumed with a Range request) after a stall or a drop.
+    retries: u32,
+}
+
+fn download(url: &str, out: &Path, track: &Track, limit: Option<u64>, pat: &Patience) -> Result<(), String> {
+    let attempts = pat.retries + 1;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        // a stalled connection ends with an error after this long without data
+        .timeout_per_read(pat.stall)
         .timeout_recv_body(None)
+        .http_status_as_error(false)
         .build()
         .into();
-    let resp = agent
-        .get(url)
-        .header("User-Agent", concat!("dl/", env!("CARGO_PKG_VERSION")))
-        .call()
-        .map_err(|e| e.to_string())?;
-    let total = resp
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    track.lock().unwrap().st.bytes_total = total;
-    let mut reader = resp.into_body().into_reader();
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
     let part = PathBuf::from(format!("{}.part", out.display()));
     let mut f = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-    let mut buf = vec![0u8; 256 * 1024];
+    let mut buf = vec![0u8; if limit.is_some() { 32 * 1024 } else { 256 * 1024 }];
     let mut done: u64 = 0;
+    let mut total: Option<u64> = None;
+    let began = Instant::now();
+    let mut attempt = 0;
+    let mut last_err: String;
+
     loop {
-        let n = match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
+        attempt += 1;
+        let mut req = agent.get(url).header("User-Agent", concat!("dl/", env!("CARGO_PKG_VERSION")));
+        if done > 0 {
+            req = req.header("Range", &format!("bytes={done}-"));
+        }
+        let resp = match req.call() {
+            Ok(r) => r,
             Err(e) => {
-                drop(f);
-                let _ = std::fs::remove_file(&part);
-                return Err(e.to_string());
+                last_err = e.to_string();
+                if attempt >= attempts {
+                    break;
+                }
+                retry_note(track, attempt, attempts, &last_err);
+                thread::sleep(Duration::from_secs(2 * attempt as u64));
+                continue;
             }
         };
-        f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        done += n as u64;
-        let mut sh = track.lock().unwrap();
-        sh.st.bytes_done = Some(done);
-        if let Some(t) = sh.st.bytes_total {
-            if t > 0 {
-                sh.st.percent = Some((done as f64 / t as f64 * 100.0).min(100.0));
+        let code = resp.status().as_u16();
+        let header = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+        if done > 0 && code == 200 {
+            // the server ignored the range: start over
+            done = 0;
+            f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        } else if code >= 400 || (done > 0 && code != 206) {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("http status: {code}"));
+        }
+        if total.is_none() {
+            total = header("content-length").and_then(|v| v.parse::<u64>().ok()).map(|l| if code == 206 { l + done } else { l });
+            track.lock().unwrap().st.bytes_total = total;
+        }
+        let mut reader = resp.into_body().into_reader();
+        let mut failed = None;
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) => {
+                    let text = e.to_string();
+                    failed = Some(match pat.stall {
+                        Some(d) if text.to_ascii_lowercase().contains("timeout") || text.to_ascii_lowercase().contains("timed out") => {
+                            format!("stalled: no data for {} s", d.as_secs())
+                        }
+                        _ => text,
+                    });
+                    break;
+                }
+            };
+            f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            done += n as u64;
+            if let Some(rate) = limit {
+                // keep the average at or below the limit
+                let due = Duration::from_secs_f64(done as f64 / rate.max(1) as f64);
+                let spent = began.elapsed();
+                if due > spent {
+                    thread::sleep(due - spent);
+                }
+            }
+            let mut sh = track.lock().unwrap();
+            sh.st.bytes_done = Some(done);
+            if let Some(t) = sh.st.bytes_total {
+                if t > 0 {
+                    sh.st.percent = Some((done as f64 / t as f64 * 100.0).min(100.0));
+                }
             }
         }
-    }
-    f.sync_all().ok();
-    drop(f);
-    if let Some(t) = total {
-        if done < t {
-            let _ = std::fs::remove_file(&part);
-            return Err(format!("connection closed after {done} of {t} bytes"));
+        let complete = match total {
+            Some(t) => done >= t,
+            None => failed.is_none(),
+        };
+        if complete {
+            f.sync_all().ok();
+            drop(f);
+            std::fs::rename(&part, out).map_err(|e| e.to_string())?;
+            track.lock().unwrap().st.last_line = None;
+            return Ok(());
         }
+        last_err = failed.unwrap_or_else(|| format!("connection closed after {done} bytes"));
+        if attempt >= attempts {
+            break;
+        }
+        retry_note(track, attempt, attempts, &last_err);
+        thread::sleep(Duration::from_secs(2));
     }
-    std::fs::rename(&part, out).map_err(|e| e.to_string())?;
-    Ok(())
+    drop(f);
+    let _ = std::fs::remove_file(&part);
+    Err(if attempt > 1 { format!("{last_err} (after {attempt} attempts)") } else { last_err })
+}
+
+fn retry_note(track: &Track, attempt: u32, attempts: u32, err: &str) {
+    let msg = format!("retrying ({}/{}) after: {err}", attempt + 1, attempts);
+    if std::io::stderr().is_terminal() {
+        eprint!("\r\x1b[2K");
+    }
+    eprintln!("dl: {msg}");
+    track.lock().unwrap().st.last_line = Some(msg);
 }
 
 fn file_name_from_url(url: &str) -> String {

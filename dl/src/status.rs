@@ -42,6 +42,10 @@ pub struct Status {
     pub finished_at: Option<String>,
     pub started_ms: u64,
     pub updated_ms: u64,
+    /// When the figures last moved (bytes or percent). Running but far
+    /// behind `updated_ms` means stalled: the wrapper lives, no data comes.
+    #[serde(default)]
+    pub progress_ms: Option<u64>,
     /// "running", "done" or "failed"
     pub state: String,
     pub bytes_total: Option<u64>,

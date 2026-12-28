@@ -7,6 +7,7 @@ export type Task = {
   state: string
   startedMs: number
   updatedMs: number
+  progressMs: number | null
   bytesTotal: number | null
   bytesDone: number | null
   speedBps: number | null

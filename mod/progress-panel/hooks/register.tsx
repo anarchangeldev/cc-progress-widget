@@ -17,8 +17,10 @@ const STALE_MS = 30 * 1000
 /** ...and after this long its wrapper is taken to be gone. */
 const LOST_MS = 5 * 60 * 1000
 const RECENT_MAX = 8
+/** A running task whose figures have not moved for this long shows as stalled. */
+const NO_DATA_MS = 20 * 1000
 
-const tasks = atom({ plugin: 'progress-panel', key: 'tasks' } as const, [], { shape: 'tasks-1' })
+const tasks = atom({ plugin: 'progress-panel', key: 'tasks' } as const, [], { shape: 'tasks-2' })
 const clearedBefore = atom({ plugin: 'progress-panel', key: 'clearedBefore' } as const, 0)
 const dirAtom = atom({ plugin: 'progress-panel', key: 'dir' } as const, '')
 
@@ -41,6 +43,7 @@ function toTask(r: Raw): Task | null {
     state: str(r.state) ?? 'running',
     startedMs: num(r.started_ms) ?? 0,
     updatedMs: num(r.updated_ms) ?? 0,
+    progressMs: num(r.progress_ms),
     bytesTotal: num(r.bytes_total),
     bytesDone: num(r.bytes_done),
     speedBps: num(r.speed_bps),
@@ -54,12 +57,19 @@ function toTask(r: Raw): Task | null {
   }
 }
 
+/** How long the figures of a running task have not moved, by its own clock. */
+function noData(t: Task): number {
+  if (t.progressMs === null || t.source === 'none') return 0
+  return Math.max(0, t.updatedMs - t.progressMs)
+}
+
 function phase(t: Task, now: number): Phase {
   if (t.state === 'done') return 'done'
   if (t.state !== 'running') return 'failed'
   const quiet = now - t.updatedMs
   if (quiet > LOST_MS) return 'lost'
   if (quiet > STALE_MS) return 'stalled'
+  if (noData(t) > NO_DATA_MS) return 'stalled'
   return 'running'
 }
 
@@ -278,7 +288,9 @@ export const register: Register = on => {
       const left =
         t.etaS !== null ? `${clock(t.etaS)} left` : `${clock((now - t.startedMs) / 1000)} elapsed`
       const right = isStalled
-        ? `no update for ${span((now - t.updatedMs) / 1000)}`
+        ? now - t.updatedMs > STALE_MS
+          ? `no update for ${span((now - t.updatedMs) / 1000)}`
+          : `no data for ${span(noData(t) / 1000)}`
         : [t.speedBps !== null ? `${human(t.speedBps)}/s` : null, left].filter(Boolean).join('  ·  ')
       const meta = [t.kind === 'download' ? 'Download' : 'Command', showHost ? t.host : null, sourceNote(t)]
         .filter(Boolean)
