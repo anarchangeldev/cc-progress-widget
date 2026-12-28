@@ -127,10 +127,9 @@ function sourceNote(t: Task): string {
 function statusFigures(t: Task, now: number): string {
   const parts: string[] = []
   if (t.percent !== null) parts.push(`${Math.floor(t.percent)}%`)
-  const size = sizeText(t)
-  if (size) parts.push(size)
+  if (t.percent === null && t.bytesDone !== null) parts.push(human(t.bytesDone))
   if (t.speedBps !== null) parts.push(`${human(t.speedBps)}/s`)
-  parts.push(t.etaS !== null ? `${clock(t.etaS)} left` : `${clock((now - t.startedMs) / 1000)} elapsed`)
+  parts.push(t.etaS !== null ? `${clock(t.etaS)} left` : clock((now - t.startedMs) / 1000))
   return parts.join(' · ')
 }
 
@@ -228,7 +227,7 @@ export const register: Register = on => {
         } else {
           const t = running[running.length - 1] as Task
           const more = running.length > 1 ? ` (+${running.length - 1})` : ''
-          $.ui.status(`${t.kind === 'download' ? '⬇' : '▶'} ${t.label} · ${statusFigures(t, now)}${more}`)
+          $.ui.status(`${t.kind === 'download' ? '⬇' : '▶'} ${t.label} ${statusFigures(t, now)}${more}`)
         }
         if (hasNewRunning) void $.ui.open({ id: PANE, title: TITLE })
       } finally {
@@ -302,13 +301,13 @@ export const register: Register = on => {
               {pct !== null ? `${Math.floor(pct)}%` : isStalled ? '⏸' : '…'}
             </Text>
           </Box>
-          <Progress
-            label={t.label}
-            value={pct === null ? undefined : pct}
-            max={100}
-            valueText={pct !== null ? `${Math.floor(pct)}%` : 'running'}
-            color={isStalled ? 'warning' : 'suggestion'}
-          />
+          {pct !== null ? (
+            <Box width="100%" height={0.3} backgroundColor="promptBorder">
+              <Box width={`${Math.max(1, Math.min(100, Math.round(pct)))}%`} height={0.3} backgroundColor={isStalled ? 'warning' : 'suggestion'} />
+            </Box>
+          ) : (
+            <Progress label={t.label} valueText={isStalled ? 'stalled' : 'running'} color={isStalled ? 'warning' : 'suggestion'} />
+          )}
           <Box flexDirection="row" justifyContent="space-between" gap="md">
             <Text tabular>{sizeText(t) ?? (t.source === 'none' ? 'starting…' : '')}</Text>
             <Text tabular dimColor={!isStalled} color={isStalled ? 'warning' : undefined}>
