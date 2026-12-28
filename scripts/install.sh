@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs dl on macOS / Linux into ~/.local/bin.
-# Prefers a prebuilt binary from the GitHub release (needs `gh` logged in,
-# the repo is private); falls back to building from this checkout with cargo.
+# Downloads the prebuilt binary of the latest GitHub release; falls back to
+# building from this checkout with cargo (DL_FROM_SOURCE=1 forces that).
 set -eu
 REPO="anarchangeldev/cc-progress-widget"
 DEST="${DL_INSTALL_DIR:-$HOME/.local/bin}"
@@ -18,16 +18,14 @@ mkdir -p "$DEST"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 ok=0
-if [ "${DL_FROM_SOURCE:-0}" != 1 ] && command -v gh >/dev/null 2>&1; then
-  for tag in $(gh release list --repo "$REPO" --limit 5 --json tagName -q '.[].tagName' 2>/dev/null); do
-    if gh release download "$tag" --repo "$REPO" --pattern "$asset" --dir "$tmp" --clobber >/dev/null 2>&1; then
-      install -m 755 "$tmp/$asset" "$DEST/dl"; ok=1; echo "installed release $tag -> $DEST/dl"; break
-    fi
-  done
+if [ "${DL_FROM_SOURCE:-0}" != 1 ]; then
+  if curl -fsSL -o "$tmp/$asset" "https://github.com/$REPO/releases/latest/download/$asset"; then
+    install -m 755 "$tmp/$asset" "$DEST/dl"; ok=1; echo "installed latest release -> $DEST/dl"
+  fi
 fi
 if [ "$ok" = 0 ]; then
   if ! command -v cargo >/dev/null 2>&1; then
-    echo "No release binary found and cargo is missing. Install Rust (https://rustup.rs) or gh, then rerun." >&2
+    echo "No release binary could be downloaded and cargo is missing. Install Rust (https://rustup.rs), then rerun." >&2
     exit 1
   fi
   echo "building from source with cargo..."

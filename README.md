@@ -50,15 +50,12 @@ then read only from what the command prints when it is not on a terminal).
 
 ## Install on a new device
 
-The repo is private: the device needs `gh` signed in (`gh auth login`) and a git
-credential for github.com (`gh auth setup-git`, or an SSH key).
-
 ### 1. `dl`
 
 **Windows** (PowerShell):
 
 ```powershell
-gh repo clone anarchangeldev/cc-progress-widget $env:USERPROFILE\cc-progress-widget
+git clone https://github.com/anarchangeldev/cc-progress-widget $env:USERPROFILE\cc-progress-widget
 powershell -ExecutionPolicy Bypass -File $env:USERPROFILE\cc-progress-widget\scripts\install.ps1
 ```
 
@@ -67,14 +64,14 @@ Puts `dl.exe` in `%LOCALAPPDATA%\Programs\dl` and adds that folder to your user 
 **macOS / Linux**:
 
 ```sh
-gh repo clone anarchangeldev/cc-progress-widget ~/cc-progress-widget
+git clone https://github.com/anarchangeldev/cc-progress-widget ~/cc-progress-widget
 sh ~/cc-progress-widget/scripts/install.sh
 ```
 
 Puts `dl` in `~/.local/bin` (it prints the PATH line to add if that folder is not
 on PATH yet; it does not edit your shell profile).
 
-Both scripts download the prebuilt binary from the latest GitHub release and
+Both scripts download the prebuilt binary of the latest GitHub release and
 fall back to `cargo build --release` when there is none (`-FromSource` /
 `DL_FROM_SOURCE=1` forces a build).
 
